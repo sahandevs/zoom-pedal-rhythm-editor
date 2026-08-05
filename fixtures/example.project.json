@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "Balatro + Metro7",
+  "stock_129": "fw/bin/129",
+  "stock_136": "fw/bin/136",
+  "output_129": "out/129.custom",
+  "output_exe": "out/updater_custom.exe",
+  "patterns": [
+    {
+      "name": "Balatro7",
+      "source": "gp",
+      "replace": "Samba1",
+      "gp": "fixtures/balatro.gp",
+      "bar": 7,
+      "bar_end": 10,
+      "ambients": false,
+      "auto_replace": true
+    },
+    {
+      "name": "Metro7",
+      "source": "metro7",
+      "patch_events": true
+    }
+  ]
+}

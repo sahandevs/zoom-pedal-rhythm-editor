@@ -1,0 +1,25 @@
+# Firmware blobs and generated outputs (large / copyrighted)
+fw/
+out/
+*.zip
+*.exe
+*.raw
+fixtures/*.gp
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Editor
+.idea/
+.vscode/
+*.swp
