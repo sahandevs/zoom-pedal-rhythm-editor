@@ -1,8 +1,11 @@
 # zoom-rhythm
 
-Cross-platform toolkit (CLI + GUI) for Zoom **G1 / G1X / B1 / B1X Four** custom drum patterns in firmware `BIN/129`. Patch grooves, pack into your pedal’s stock Windows updater (v2.00), and flash — **natively on Windows** or via **Wine + MIDI bridge on Linux**.
+**Disclaimer:** A lot of this project was written using AI but I've tested it under linux and for B1X Four model. So use it at your own risk.
 
-Built with [uv](https://github.com/astral-sh/uv). Ship as a single executable with `./scripts/build_exe.sh` (PyInstaller).
+![](./docs/gui.png)
+![](./docs/b1X4.png)
+
+Cross-platform toolkit (CLI + GUI) for Zoom **G1 / G1X / B1 / B1X Four** custom drum patterns in firmware `BIN/129`. Patch grooves, pack into your pedal’s stock Windows updater (v2.00), and flash — **natively on Windows** or via **Wine + MIDI bridge on Linux**.
 
 ## Quick start
 
@@ -183,7 +186,7 @@ This toolkit therefore:
 3. **Recovers** the same way with the virgin stock updater
 4. **Probes** a live pedal over USB-MIDI (`info` / `ports`) using the documented `52 00 6e` SysEx family
 
-### Why the bridge (not “disable Pulse”)
+### Why the bridge
 
 Wine’s ALSA MIDI driver finishes `midiOutLongMsg` before large SysEx actually reaches USB. Erase can succeed; then **data transmit timeout**. Pick **`zoom-rhythm Bridge`** for MIDI IN **and** OUT in the updater — not `ZOOM G Series` directly.
 
