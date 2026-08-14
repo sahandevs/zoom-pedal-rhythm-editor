@@ -93,14 +93,18 @@ Example: `fixtures/example.project.json`. Each pattern replaces a different stoc
 ## Single executable
 
 ```bash
-./scripts/build_exe.sh
-# dist/zoom-rhythm        (Linux)
-# dist/zoom-rhythm.exe    (Windows)
+./scripts/build_exe.sh              # build for the current OS -> dist/zoom-rhythm
+./scripts/build_exe.sh --windows    # cross-build on Linux     -> dist/zoom-rhythm.exe
 
 dist/zoom-rhythm gui
 dist/zoom-rhythm project apply out/project.json
 dist/zoom-rhythm --help
 ```
+
+The `--windows` build runs PyInstaller under Wine. On first use it downloads a
+standalone Windows CPython (~40 MB) into `~/.cache/zoom-rhythm` and unpacks it
+into a dedicated prefix (`~/.wine-zoom-build`), leaving your flashing prefix
+untouched. Add `--windowed` for a GUI-only exe with no console window.
 
 Firmware blobs (`fw/bin/129`, stock updater) are **not** bundled — place them next to the exe or set `ZOOM_RHYTHM_FW`.
 
