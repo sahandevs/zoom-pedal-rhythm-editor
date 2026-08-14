@@ -15,13 +15,24 @@ from zoom_rhythm.boot import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-BOOT_139 = ROOT / "fw" / "rsrc" / "ZOOM_B1X_FOUR_System_v2.00_Updater.exe" / "BIN" / "139" / "1041"
+
+
+def _resolve_boot_139() -> Path | None:
+    from zoom_rhythm.boot import default_boot_139
+
+    try:
+        return default_boot_139(ROOT / "fw")
+    except FileNotFoundError:
+        return None
+
+
+BOOT_139 = _resolve_boot_139()
 
 
 @pytest.fixture(scope="module")
 def boot_blob() -> bytes:
-    if not BOOT_139.is_file():
-        pytest.skip("BIN/139 missing")
+    if BOOT_139 is None or not BOOT_139.is_file():
+        pytest.skip("BIN/139 missing — run scripts/extract_129.sh")
     return BOOT_139.read_bytes()
 
 

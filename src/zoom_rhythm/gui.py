@@ -21,7 +21,7 @@ from zoom_rhythm.custom import (
     suggest_replace_slot,
     with_time_signature,
 )
-from zoom_rhythm.pedals import FOUR_PEDAL_MODELS
+from zoom_rhythm.pedals import DEFAULT_PEDAL_ID, FOUR_PEDAL_MODELS, SUPPORTED_PEDALS
 from zoom_rhythm.firmware import (
     FirmwareBundle,
     cache_firmware,
@@ -197,7 +197,7 @@ class ZoomRhythmApp(app_tk_base()):
         dlg.title("Which pedal?")
         dlg.transient(self)
         dlg.grab_set()
-        choice = tk.StringVar(value=FOUR_PEDAL_MODELS[2].id)  # B1X default
+        choice = tk.StringVar(value=DEFAULT_PEDAL_ID)
         ttk.Label(
             dlg,
             text="Pick your model so we download the matching stock updater:",
@@ -469,7 +469,12 @@ class ZoomRhythmApp(app_tk_base()):
 
     def _flash_worker(self) -> None:
         assert self.state.packed_exe
-        code = run_updater(self.state.packed_exe, use_bridge=needs_wine_bridge())
+        pedal = self.state.bundle.pedal if self.state.bundle else None
+        code = run_updater(
+            self.state.packed_exe,
+            use_bridge=needs_wine_bridge(),
+            pedal=pedal,
+        )
         self._log(f"Updater finished (code {code})")
 
     def _recover(self) -> None:
@@ -483,7 +488,13 @@ class ZoomRhythmApp(app_tk_base()):
         ):
             return
         bundle = self.state.bundle
-        self._run_async(lambda: run_updater(bundle.updater_exe, use_bridge=needs_wine_bridge()))
+        self._run_async(
+            lambda: run_updater(
+                bundle.updater_exe,
+                use_bridge=needs_wine_bridge(),
+                pedal=bundle.pedal,
+            )
+        )
 
     def _run_async(self, fn: Callable[[], None]) -> None:
         if self._worker and self._worker.is_alive():
@@ -495,8 +506,11 @@ class ZoomRhythmApp(app_tk_base()):
                 self.status_var.set("Working…")
                 fn()
             except Exception as exc:  # noqa: BLE001
-                self.after(0, lambda: messagebox.showerror("Error", str(exc)))
-                self._log(f"Error: {exc}")
+                # Bind the text now: `exc` is unbound once this block exits,
+                # so a deferred callback could not read it.
+                message = str(exc)
+                self.after(0, lambda: messagebox.showerror("Error", message))
+                self._log(f"Error: {message}")
                 self.after(0, lambda: self.status_var.set("Something went wrong — see details."))
             else:
                 self.after(0, lambda: self.status_var.set("Done."))

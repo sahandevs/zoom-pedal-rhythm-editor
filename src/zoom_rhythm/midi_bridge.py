@@ -33,20 +33,19 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from zoom_rhythm.pedals import (
+    FourPedalModel,
+    ZOOM_MIDI_NAME_HINTS,
+    detect_family_from_port_name,
+    detect_pedal_from_port_name,
+)
 
 BRIDGE_PORT_NAME = "zoom-rhythm Bridge"
 DEFAULT_CHUNK = 64  # USB-MIDI wMaxPacketSize on ZOOM G Series full-speed
 DEFAULT_BYTES_PER_SEC = 8_000  # ~2.5× classic MIDI; under updater ACK timeouts
 
-ZOOM_NAME_HINTS = (
-    "ZOOM G Series",
-    "ZOOM B Series",
-    "ZOOM G1 FOUR",
-    "ZOOM G1X FOUR",
-    "ZOOM B1 FOUR",
-    "ZOOM B1X FOUR",
-    "ZOOM",
-)
+# Re-export for callers that imported ZOOM_NAME_HINTS from this module.
+ZOOM_NAME_HINTS = ZOOM_MIDI_NAME_HINTS
 
 
 @dataclass(frozen=True)
@@ -110,15 +109,31 @@ def list_rawmidi_devices() -> list[RawMidiDevice]:
     return found
 
 
-def find_zoom_rawmidi(*, prefer_substring: str = "ZOOM") -> RawMidiDevice | None:
-    devices = list_rawmidi_devices()
-    for d in devices:
-        if prefer_substring.upper() in d.name.upper():
-            return d
-    for d in devices:
-        if "ZOOM" in d.name.upper() or "G Series" in d.name:
-            return d
-    return None
+def list_zoom_rawmidi(devices: list[RawMidiDevice] | None = None) -> list[RawMidiDevice]:
+    """Every rawmidi node whose card name looks like a Zoom pedal."""
+    return [d for d in (devices or list_rawmidi_devices()) if _name_looks_like_zoom(d.name)]
+
+
+def find_zoom_rawmidi(
+    *,
+    pedal: FourPedalModel | None = None,
+    prefer_substring: str | None = None,
+) -> RawMidiDevice | None:
+    zoom = list_zoom_rawmidi()
+    if pedal is not None:
+        for d in zoom:
+            if detect_pedal_from_port_name(d.name) is pedal:
+                return d
+        # Model-specific match failed; fall back to same-family generic names
+        # ("ZOOM B Series"), which is how pedals enumerate in update mode.
+        for d in zoom:
+            if detect_family_from_port_name(d.name) == pedal.family:
+                return d
+    if prefer_substring:
+        for d in zoom:
+            if prefer_substring.upper() in d.name.upper():
+                return d
+    return zoom[0] if zoom else None
 
 
 def _name_looks_like_zoom(name: str) -> bool:
@@ -126,7 +141,7 @@ def _name_looks_like_zoom(name: str) -> bool:
     return any(h.upper() in upper for h in ZOOM_NAME_HINTS)
 
 
-def find_zoom_seq_ports() -> dict[str, str | None]:
+def find_zoom_seq_ports(*, pedal: FourPedalModel | None = None) -> dict[str, str | None]:
     """Return Zoom ALSA-seq port names visible to rtmidi/mido."""
     try:
         import rtmidi
@@ -145,48 +160,71 @@ def find_zoom_seq_ports() -> dict[str, str | None]:
     midiout.delete()
 
     def pick(ports: list[str]) -> str | None:
-        for p in ports:
-            if _name_looks_like_zoom(p) and BRIDGE_PORT_NAME not in p:
-                return p
-        return None
+        zoom = [p for p in ports if _name_looks_like_zoom(p) and BRIDGE_PORT_NAME not in p]
+        if pedal is not None:
+            for p in zoom:
+                if detect_pedal_from_port_name(p) is pedal:
+                    return p
+            for p in zoom:
+                if detect_family_from_port_name(p) == pedal.family:
+                    return p
+        return zoom[0] if zoom else None
 
     return {"input": pick(in_ports), "output": pick(out_ports)}
 
 
-def resolve_hw_target() -> HwTarget | None:
+def resolve_hw_target(*, pedal: FourPedalModel | None = None) -> HwTarget | None:
     """Prefer rawmidi on Linux; fall back to mido port names on Windows/macOS."""
     import sys
 
     if not sys.platform.startswith("linux"):
-        return _resolve_hw_target_mido()
-    raw = find_zoom_rawmidi()
+        return _resolve_hw_target_mido(pedal=pedal)
+    raw = find_zoom_rawmidi(pedal=pedal)
     if raw is not None:
         return HwTarget(kind="rawmidi", name=raw.name, path=raw.path)
-    ports = find_zoom_seq_ports()
+    ports = find_zoom_seq_ports(pedal=pedal)
     if ports["input"] and ports["output"]:
         return HwTarget(
             kind="seq",
             name=ports["output"],
             seq_port=ports["output"],
         )
-    return _resolve_hw_target_mido()
+    return _resolve_hw_target_mido(pedal=pedal)
 
 
-def _resolve_hw_target_mido() -> HwTarget | None:
+def _resolve_hw_target_mido(*, pedal: FourPedalModel | None = None) -> HwTarget | None:
     try:
         import mido
     except ImportError:
         return None
-    for name in mido.get_output_names():
-        for hint in ZOOM_NAME_HINTS:
-            if hint in name:
+    try:
+        names = [n for n in mido.get_output_names() if _name_looks_like_zoom(n)]
+    except Exception:  # noqa: BLE001 - no usable MIDI backend (e.g. headless ALSA)
+        return None
+    if pedal is not None:
+        for name in names:
+            if detect_pedal_from_port_name(name) is pedal:
                 return HwTarget(kind="mido", name=name, seq_port=name)
+        for name in names:
+            if detect_family_from_port_name(name) == pedal.family:
+                return HwTarget(kind="mido", name=name, seq_port=name)
+    if names:
+        return HwTarget(kind="mido", name=names[0], seq_port=names[0])
     return None
 
 
-def find_zoom_rawmidi_or_raise() -> HwTarget:
+def list_zoom_midi_names() -> list[str]:
+    """Names of all Zoom-looking MIDI endpoints, for ambiguity reporting."""
+    names = [d.name for d in list_zoom_rawmidi()]
+    if names:
+        return names
+    ports = find_zoom_seq_ports()
+    return [p for p in (ports["output"], ports["input"]) if p]
+
+
+def find_zoom_rawmidi_or_raise(*, pedal: FourPedalModel | None = None) -> HwTarget:
     """Back-compat helper name used by flash.py — resolves any usable Zoom MIDI path."""
-    target = resolve_hw_target()
+    target = resolve_hw_target(pedal=pedal)
     if target is None:
         raise RuntimeError(
             "No Zoom MIDI device found (rawmidi or ALSA seq). "
@@ -298,11 +336,13 @@ class WineMidiBridge:
         chunk: int = DEFAULT_CHUNK,
         bytes_per_sec: float = DEFAULT_BYTES_PER_SEC,
         port_name: str = BRIDGE_PORT_NAME,
+        pedal: FourPedalModel | None = None,
     ) -> None:
         if isinstance(hw, RawMidiDevice):
             self.hw = HwTarget(kind="rawmidi", name=hw.name, path=hw.path)
         else:
             self.hw = hw
+        self.pedal = pedal
         self.chunk = chunk
         self.bytes_per_sec = bytes_per_sec
         self.port_name = port_name
@@ -326,7 +366,7 @@ class WineMidiBridge:
             self._hw_fd_out = os.open(self.hw.path, os.O_WRONLY)
             self._hw_fd_in = os.open(self.hw.path, os.O_RDONLY | os.O_NONBLOCK)
         else:
-            ports = find_zoom_seq_ports()
+            ports = find_zoom_seq_ports(pedal=self.pedal)
             if not ports["input"] or not ports["output"]:
                 raise RuntimeError("Zoom ALSA-seq ports disappeared before bridge start")
             self._hw_midi_out = rtmidi.MidiOut()
@@ -525,8 +565,16 @@ def run_bridge_forever(
     chunk: int = DEFAULT_CHUNK,
     bytes_per_sec: float = DEFAULT_BYTES_PER_SEC,
     port_name: str = BRIDGE_PORT_NAME,
+    pedal: FourPedalModel | None = None,
 ) -> int:
-    target = resolve_hw_target()
+    zoom_names = list_zoom_midi_names()
+    if pedal is None and len(zoom_names) > 1:
+        print(
+            f"Warning: {len(zoom_names)} Zoom devices connected {zoom_names} — "
+            "bridging the first one. Pass --pedal to choose.",
+            file=sys.stderr,
+        )
+    target = resolve_hw_target(pedal=pedal)
     if target is None:
         print("No Zoom MIDI device found (rawmidi or ALSA seq).", file=sys.stderr)
         print(
@@ -550,6 +598,7 @@ def run_bridge_forever(
         chunk=chunk,
         bytes_per_sec=bytes_per_sec,
         port_name=port_name,
+        pedal=pedal,
     )
     if target.kind == "rawmidi":
         print(f"Hardware: {target.path} ({target.name}) [rawmidi]")
@@ -581,11 +630,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--chunk", type=int, default=DEFAULT_CHUNK)
     p.add_argument("--bytes-per-sec", type=float, default=DEFAULT_BYTES_PER_SEC)
     p.add_argument("--port-name", default=BRIDGE_PORT_NAME)
+    p.add_argument(
+        "--pedal",
+        default=None,
+        help="Pedal id to bridge when several Zoom devices are connected "
+        "(g1-four, g1x-four, b1-four, b1x-four)",
+    )
     args = p.parse_args(argv)
+    from zoom_rhythm.pedals import pedal_by_id
+
     return run_bridge_forever(
         chunk=args.chunk,
         bytes_per_sec=args.bytes_per_sec,
         port_name=args.port_name,
+        pedal=pedal_by_id(args.pedal) if args.pedal else None,
     )
 
 

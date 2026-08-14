@@ -21,7 +21,7 @@ crashes. This file summarizes failure modes found on GitHub / forums, and what
 - **Report:** same issue #17 — `129` holds patterns **and** looper/rhythm code;
   event data is interleaved with non-pattern bytes. Expanding or zero-filling a
   slot can smash neighbors or code.
-- **Tooling:** only verified replace slots (`HipHop`, `Fusion` on B1X Four
+- **Tooling:** only verified replace slots (`HipHop`, `Fusion` on Four-series
   v2.00); overlay without wiping the stock tail; refuse ASCII pointers; refuse
   size changes; integrity check that neighbor `xx F0` markers stay intact.
 
@@ -42,8 +42,9 @@ crashes. This file summarizes failure modes found on GitHub / forums, and what
 
 - **Report:** [zoom-zt2#18](https://github.com/mungewell/zoom-zt2/issues/18) —
   cross-flashing G1 ↔ G1X images caused preset errors / incomplete boots.
-- **Tooling:** pack path expects the matching B1X Four stock updater; do not
-  mix product EXEs.
+- **Tooling:** pack into the stock updater for **your exact model** (G1, G1X,
+  B1, or B1X Four). Pass `--pedal <id>` when several updaters are present.
+  Cross-model flashes can brick the unit.
 
 ## Soft failures / confusion
 
@@ -85,7 +86,7 @@ Missing shared modules when injecting guitar/bass effects can freeze pedals
 6. Unplug, power-cycle; retry stock flash once if still dead
 ```
 
-Keep the official B1X Four updater zip forever.
+Keep the official updater zip for **your** pedal model forever.
 
 ## Commands
 

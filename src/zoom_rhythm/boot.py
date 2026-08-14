@@ -149,11 +149,14 @@ def patch_boot_file(
 def default_boot_139(fw_root: Path = Path("fw")) -> Path:
     candidates = [
         fw_root / "bin" / "139",
-        fw_root / "rsrc" / "ZOOM_B1X_FOUR_System_v2.00_Updater.exe" / "BIN" / "139" / "1041",
     ]
+    # Fall back to any extracted PE resource dump (legacy extract_129 --full-rsrc).
+    rsrc = fw_root / "rsrc"
+    if rsrc.is_dir():
+        candidates.extend(sorted(rsrc.glob("*/BIN/139/*")))
     for path in candidates:
         if path.is_file():
             return path
     raise FileNotFoundError(
-        "BIN/139 not found — extract firmware resources first (scripts/extract_129.sh)"
+        "BIN/139 not found — run scripts/extract_129.sh (writes fw/bin/139)"
     )

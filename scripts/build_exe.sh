@@ -19,6 +19,9 @@ COMMON=(
   --hidden-import pefile
   --collect-all tkinterdnd2
 )
+
+# Windows (Git Bash / MSYS / Cygwin) vs Linux / macOS
+if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* || "${OS:-}" == Windows_NT ]]; then
   OUT="dist/${NAME}.exe"
   uv run pyinstaller "${COMMON[@]}" --noconsole "$ENTRY" || \
     uv run pyinstaller "${COMMON[@]}" "$ENTRY"

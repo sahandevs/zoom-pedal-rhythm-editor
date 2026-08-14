@@ -1,4 +1,4 @@
-"""Flash / recover helpers for Zoom B1X Four (Windows native or Linux via Wine).
+"""Flash / recover helpers for Zoom Four-series pedals (G1 / G1X / B1 / B1X).
 
 Community reality check (do not reinvent):
 
@@ -7,14 +7,14 @@ Community reality check (do not reinvent):
   injecting *effects* on G1 Four — but the official updater still flashes
   system BIN resources (including rhythm blob 129) when run properly.
 - Official Zoom path: hold both footswitches, plug USB → FIRMWARE UPDATE
-  screen → run Windows/Mac updater.
-- Linux practical path: pack patched BIN/129 into the stock updater PE, then
-  run that EXE under Wine while the pedal is in FIRMWARE UPDATE mode.
+  screen → run Windows/Mac updater for *your* exact model.
+- Linux practical path: pack patched BIN/129 into the matching stock updater PE,
+  then run that EXE under Wine while the pedal is in FIRMWARE UPDATE mode.
 
 Wine MIDI caveat (Linux only): winealsa completes ``midiOutLongMsg`` before
 bulk SysEx reaches the USB device. Use the paced ``zoom-rhythm Bridge`` ports
 when flashing under Wine (default). On Windows, run the updater natively and
-select ``ZOOM G Series`` directly.
+select ``ZOOM G Series`` / ``ZOOM B Series`` (or your pedal's port) directly.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from zoom_rhythm.midi_bridge import (
     resolve_hw_target,
 )
 from zoom_rhythm.pack import default_stock_exe, pack_updater
+from zoom_rhythm.pedals import FourPedalModel, detect_pedal_model, pedal_by_id
 from zoom_rhythm.platform_util import (
     find_wine,
     flash_backend,
@@ -55,12 +56,25 @@ class FlashPlan:
     dry_run: bool
     use_bridge: bool = True
     bridge_port: str = BRIDGE_PORT_NAME
+    pedal: str | None = None
     steps: list[str] = field(default_factory=list)
     checks: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def resolve_pedal(
+    stock_exe: Path | None,
+    pedal_id: str | None,
+) -> FourPedalModel | None:
+    """Model to flash: explicit ``pedal_id`` wins, else infer from the updater."""
+    if pedal_id is not None:
+        return pedal_by_id(pedal_id)
+    if stock_exe is not None and stock_exe.is_file():
+        return detect_pedal_model(stock_exe)
+    return None
 
 
 def build_flash_plan(
@@ -71,13 +85,15 @@ def build_flash_plan(
     packed_exe: Path = Path("out/updater_metro7.exe"),
     dry_run: bool = True,
     use_bridge: bool | None = None,
+    pedal_id: str | None = None,
 ) -> FlashPlan:
-    stock = stock_exe or default_stock_exe()
+    stock = stock_exe or default_stock_exe(pedal_id=pedal_id)
+    pedal = resolve_pedal(stock, pedal_id)
     wine = find_wine()
     backend = flash_backend()
     if use_bridge is None:
         use_bridge = needs_wine_bridge()
-    hw = resolve_hw_target()
+    hw = resolve_hw_target(pedal=pedal)
     plan = FlashPlan(
         action=action,
         stock_exe=str(stock),
@@ -87,7 +103,15 @@ def build_flash_plan(
         backend=backend,
         dry_run=dry_run,
         use_bridge=use_bridge,
+        pedal=pedal.id if pedal else None,
     )
+    plan.checks["pedal"] = pedal.id if pedal else None
+    plan.checks["pedal_name"] = pedal.name if pedal else None
+    if pedal is None:
+        plan.warnings.append(
+            "Could not determine the pedal model for this updater — pass --pedal "
+            "to be explicit. Cross-model firmware can brick the unit (zoom-zt2#18)."
+        )
 
     plan.checks["stock_exe_exists"] = stock.is_file()
     plan.checks["backend"] = backend
@@ -190,8 +214,9 @@ def pack_for_flash(
     stock_exe: Path | None = None,
     dry_run: bool = False,
     boot_139: Path | None = None,
+    pedal_id: str | None = None,
 ) -> dict[str, Any]:
-    stock = stock_exe or default_stock_exe()
+    stock = stock_exe or default_stock_exe(pedal_id=pedal_id)
     replacements: dict[str, Path] = {"129": rhythm_blob}
     if boot_139 is not None:
         replacements["139"] = boot_139
@@ -202,6 +227,20 @@ def pack_for_flash(
         dry_run=dry_run,
     )
     return report.to_dict()
+
+
+def _abort_on_model_mismatch(pedal: FourPedalModel | None, port_name: str) -> None:
+    """Last line of defence before bytes reach the pedal."""
+    from zoom_rhythm.safety import assess_model_match
+
+    match = assess_model_match(updater_pedal=pedal, port_name=port_name)
+    if match["status"] in ("mismatch", "family-mismatch"):
+        raise RuntimeError(
+            match["message"]
+            + " Refusing to flash — cross-model firmware can brick the pedal "
+            "(zoom-zt2#18). Disconnect the other pedal, or pass the matching "
+            "--pedal / --stock-exe."
+        )
 
 
 def prepare_wine_prefix(prefix: Path | None = None) -> Path:
@@ -233,6 +272,7 @@ def run_updater(
     bridge_chunk: int = DEFAULT_CHUNK,
     bridge_bytes_per_sec: float = DEFAULT_BYTES_PER_SEC,
     wine_prefix: Path | None = None,
+    pedal: FourPedalModel | None = None,
 ) -> int:
     if use_bridge is None:
         use_bridge = needs_wine_bridge()
@@ -248,6 +288,7 @@ def run_updater(
         bridge_chunk=bridge_chunk,
         bridge_bytes_per_sec=bridge_bytes_per_sec,
         wine_prefix=wine_prefix,
+        pedal=pedal,
     )
 
 
@@ -280,6 +321,7 @@ def _run_updater_wine(
     bridge_chunk: int,
     bridge_bytes_per_sec: float,
     wine_prefix: Path | None,
+    pedal: FourPedalModel | None = None,
 ) -> int:
     wine = find_wine()
     if wine is None:
@@ -302,16 +344,18 @@ def _run_updater_wine(
 
     bridge: WineMidiBridge | None = None
     if use_bridge:
-        hw = resolve_hw_target()
+        hw = resolve_hw_target(pedal=pedal)
         if hw is None:
             raise RuntimeError(
                 "Zoom MIDI not found. Enter FIRMWARE UPDATE mode (both "
                 "footswitches + USB) so the pedal appears, then retry."
             )
+        _abort_on_model_mismatch(pedal, hw.name)
         bridge = WineMidiBridge(
             hw,
             chunk=bridge_chunk,
             bytes_per_sec=bridge_bytes_per_sec,
+            pedal=pedal,
         )
         bridge.start()
         if hw.kind == "rawmidi":

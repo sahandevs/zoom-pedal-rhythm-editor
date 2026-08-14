@@ -22,7 +22,13 @@ from typing import Any
 
 from zoom_rhythm.custom import assess_replace_target, list_safe_replace_targets
 from zoom_rhythm.headers import find_header_by_name, iter_headers
-from zoom_rhythm.pack import default_stock_exe
+from zoom_rhythm.pack import AmbiguousUpdaterError, default_stock_exe
+from zoom_rhythm.pedals import (
+    FourPedalModel,
+    detect_family_from_port_name,
+    detect_pedal_from_port_name,
+    detect_pedal_model,
+)
 from zoom_rhythm.samples import list_sample_names
 
 
@@ -240,18 +246,113 @@ def preflight_create(
     return report
 
 
+def _connected_zoom_port_name() -> str | None:
+    """Name of a connected Zoom MIDI endpoint, or ``None`` if none/unavailable."""
+    try:
+        from zoom_rhythm.midi_bridge import list_zoom_midi_names
+
+        names = list_zoom_midi_names()
+    except Exception:  # noqa: BLE001 - probing must never break preflight
+        return None
+    return names[0] if names else None
+
+
+def assess_model_match(
+    *,
+    updater_pedal: FourPedalModel | None,
+    port_name: str | None,
+) -> dict[str, Any]:
+    """Compare the model an updater targets against the connected pedal.
+
+    In FIRMWARE UPDATE mode pedals enumerate under a generic series name
+    ("ZOOM B Series"), so an exact model can rarely be confirmed — only a
+    contradiction is treated as a blocker.
+    """
+    result: dict[str, Any] = {
+        "updater_pedal": updater_pedal.id if updater_pedal else None,
+        "device_port": port_name,
+        "device_pedal": None,
+        "device_family": None,
+        "status": "unknown",
+        "message": "",
+    }
+    if updater_pedal is None:
+        result["message"] = (
+            "Could not tell which pedal model this updater is for — "
+            "verify it matches your pedal before flashing."
+        )
+        return result
+    if not port_name:
+        result["status"] = "unverified"
+        result["message"] = (
+            f"No Zoom MIDI device visible yet; cannot confirm it is a {updater_pedal.name}."
+        )
+        return result
+
+    device_pedal = detect_pedal_from_port_name(port_name)
+    device_family = detect_family_from_port_name(port_name)
+    result["device_pedal"] = device_pedal.id if device_pedal else None
+    result["device_family"] = device_family
+
+    if device_pedal is not None:
+        if device_pedal.id == updater_pedal.id:
+            result["status"] = "match"
+            result["message"] = f"Connected pedal and updater are both {updater_pedal.name}."
+        else:
+            result["status"] = "mismatch"
+            result["message"] = (
+                f"Updater is for {updater_pedal.name} but the connected pedal reports "
+                f"{device_pedal.name} ({port_name!r})."
+            )
+        return result
+
+    if device_family is not None and device_family != updater_pedal.family:
+        result["status"] = "family-mismatch"
+        result["message"] = (
+            f"Updater is for {updater_pedal.name} ({updater_pedal.family}) but the "
+            f"connected device reports a {device_family} pedal ({port_name!r})."
+        )
+        return result
+
+    result["status"] = "family-match" if device_family else "unverified"
+    result["message"] = (
+        f"Device {port_name!r} does not report an exact model; "
+        f"confirm it really is a {updater_pedal.name} before flashing."
+    )
+    return result
+
+
 def preflight_flash(
     *,
     rhythm_blob: Path | None,
     stock_exe: Path | None = None,
     require_wine: bool = True,
+    pedal_id: str | None = None,
 ) -> PreflightReport:
     from zoom_rhythm.flash import find_wine
     from zoom_rhythm.platform_util import flash_backend
 
     report = PreflightReport(ok=True, hazards=[h.to_dict() for h in COMMUNITY_HAZARDS])
     report.recovery_steps = recovery_steps()
-    stock = stock_exe or default_stock_exe()
+    if stock_exe is not None:
+        stock = stock_exe
+    else:
+        try:
+            stock = default_stock_exe(pedal_id=pedal_id)
+        except AmbiguousUpdaterError as exc:
+            report.blockers.append(str(exc))
+            report.ok = False
+            report.checks["stock_exe"] = None
+            report.checks["stock_exe_exists"] = False
+            report.checks["flash_backend"] = flash_backend()
+            return report
+        except FileNotFoundError as exc:
+            report.blockers.append(str(exc))
+            report.ok = False
+            report.checks["stock_exe"] = None
+            report.checks["stock_exe_exists"] = False
+            report.checks["flash_backend"] = flash_backend()
+            return report
     wine = find_wine()
     report.checks["stock_exe"] = str(stock)
     report.checks["stock_exe_exists"] = stock.is_file()
@@ -264,6 +365,22 @@ def preflight_flash(
         report.warnings.append(
             "Wine not found — flash on Windows with the packed EXE, or install wine64."
         )
+
+    updater_pedal = detect_pedal_model(stock) if stock.is_file() else None
+    report.checks["updater_pedal"] = updater_pedal.id if updater_pedal else None
+    match = assess_model_match(
+        updater_pedal=updater_pedal,
+        port_name=_connected_zoom_port_name(),
+    )
+    report.checks["model_match"] = match
+    if match["status"] in ("mismatch", "family-mismatch"):
+        report.blockers.append(
+            match["message"] + " Refusing — cross-model firmware can brick the pedal "
+            "(zoom-zt2#18). Use your pedal's own v2.00 updater."
+        )
+        report.ok = False
+    elif match["message"]:
+        report.warnings.append(match["message"])
 
     if rhythm_blob is not None:
         report.checks["rhythm_blob"] = str(rhythm_blob)

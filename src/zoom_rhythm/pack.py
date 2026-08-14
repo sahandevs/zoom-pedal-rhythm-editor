@@ -9,6 +9,8 @@ from typing import Any
 
 import pefile
 
+from zoom_rhythm.pedals import FourPedalModel, detect_pedal_model, pedal_by_id
+
 
 @dataclass(frozen=True)
 class ResourceTarget:
@@ -138,10 +140,59 @@ def pack_updater(
     )
 
 
-def default_stock_exe(fw_root: Path = Path("fw")) -> Path:
-    matches = list(fw_root.joinpath("extracted").rglob("*Updater.exe"))
-    if not matches:
+class AmbiguousUpdaterError(RuntimeError):
+    """Several pedal models' updaters are present and none was chosen."""
+
+
+@dataclass(frozen=True)
+class StockUpdater:
+    path: Path
+    pedal: FourPedalModel | None
+
+    @property
+    def pedal_id(self) -> str | None:
+        return self.pedal.id if self.pedal else None
+
+
+def find_stock_updaters(fw_root: Path = Path("fw")) -> list[StockUpdater]:
+    """All stock updater EXEs under ``fw/extracted``, tagged with their model."""
+    matches = sorted(
+        p for p in fw_root.joinpath("extracted").rglob("*pdater.exe") if p.is_file()
+    )
+    return [StockUpdater(path=p, pedal=detect_pedal_model(p)) for p in matches]
+
+
+def default_stock_exe(fw_root: Path = Path("fw"), *, pedal_id: str | None = None) -> Path:
+    """Locate the stock updater, refusing to guess between different models.
+
+    Flashing one model's firmware onto another corrupts presets or bricks the
+    unit (zoom-zt2#18), so an unqualified match across several models is an
+    error rather than a silent pick.
+    """
+    found = find_stock_updaters(fw_root)
+    if not found:
         raise FileNotFoundError(
             "No Updater.exe under fw/extracted — run scripts/fetch_fw.sh && scripts/extract_129.sh"
         )
-    return matches[0]
+
+    if pedal_id is not None:
+        model = pedal_by_id(pedal_id)
+        for cand in found:
+            if cand.pedal_id == model.id:
+                return cand.path
+        available = ", ".join(sorted({c.pedal_id or "unknown" for c in found}))
+        raise FileNotFoundError(
+            f"No {model.name} updater under {fw_root}/extracted (found: {available}). "
+            f"Download it from {model.support_url}"
+        )
+
+    models = {c.pedal_id for c in found}
+    if len(models) > 1:
+        listing = "\n".join(f"  {c.pedal_id or 'unknown'}: {c.path}" for c in found)
+        raise AmbiguousUpdaterError(
+            "Multiple pedal models' updaters found — refusing to guess which one "
+            "to flash (wrong-model firmware can brick the pedal):\n"
+            f"{listing}\n"
+            "Pass --pedal <id> (or --stock-exe <path>) to choose."
+        )
+    return found[0].path

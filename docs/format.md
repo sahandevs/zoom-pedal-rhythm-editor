@@ -37,10 +37,12 @@ Changing the numerator to `0x07` was observed in community tests to show **7** o
 For many groove patterns (e.g. HipHop, 8Beats*):
 
 ```text
-file_offset = pointer_u24 - 1097708   # B1X Four v2.00
+file_offset = pointer_u24 - load_base
 ```
 
-`1097708` was derived by aligning HipHop’s known event signature to its u24 pointer.
+On Four-series v2.00 the constant is `1_097_850` (`LOAD_BASE_V200` in code). Prefer
+`compute_load_base(data)` which derives the base from the header table when possible.
+The older community figure `1097708` is close but not what this toolkit uses.
 
 Tracker-like streams are byte pairs ending in `xx F0` where `xx ∈ {03,04,06,08,0C}`.
 
@@ -106,13 +108,19 @@ you are swapping/replacing sample **sounds** themselves.
 4. Keep sample slots and pointer bytes unchanged
 5. Preserve total `129` file size (in-place edits only)
 
-## Flashing (you do this — tools do not)
+## Flashing
 
-This project only produces a patched `129` blob. To flash:
+This toolkit packs a patched `BIN/129` (and optional `136` / `139`) back into
+**your pedal’s** stock Windows updater, then launches it:
 
-1. Keep a virgin copy of the official updater forever.
-2. Use [Zoom Firmware Editor](https://github.com/Barsik-Barbosik/Zoom-Firmware-Editor) (Java) or an equivalent PE-resource rewrite to put the patched `129` back into the updater, **or** continue RE on a Linux repack path.
-3. Run the official Windows/Mac updater against the pedal per Zoom’s guide.
-4. If anything misbehaves, reflash stock firmware immediately.
+```bash
+uv run zoom-rhythm pack --rhythm out/129.custom -o out/updater.exe
+# optional: --pedal b1x-four|g1-four|… when several models’ updaters are present
+uv run zoom-rhythm flash --rhythm out/129.custom [--pedal b1x-four]
+# recovery: virgin stock updater
+uv run zoom-rhythm recover [--pedal b1x-four]
+```
 
-Unofficial firmware can brick the unit. Proceed at your own risk.
+On Linux, `flash` / `recover` start the paced `zoom-rhythm Bridge` by default.
+Keep a virgin copy of the official updater forever. Unofficial firmware can brick
+the unit — proceed at your own risk.

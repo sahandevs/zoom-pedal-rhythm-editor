@@ -13,21 +13,10 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-# Pedal names reported by Zoom USB-MIDI (zoom-zt2 midinames subset).
-ZOOM_MIDI_PREFIXES = (
-    "ZOOM G Series",
-    "ZOOM B Series",
-    "ZOOM G1 FOUR",
-    "ZOOM G1X FOUR",
-    "ZOOM B1 FOUR",
-    "ZOOM B1X FOUR",
-)
+from zoom_rhythm.pedals import ZOOM_MIDI_NAME_HINTS
 
-
-@dataclass
-class MidiPortInfo:
-    name: str
-    direction: str  # input|output
+# Backward-compatible alias (same list as pedals.ZOOM_MIDI_NAME_HINTS, without bare "ZOOM").
+ZOOM_MIDI_PREFIXES = tuple(h for h in ZOOM_MIDI_NAME_HINTS if h != "ZOOM")
 
 
 @dataclass

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -28,6 +26,7 @@ from zoom_rhythm.device import list_amidi_ports, list_zoom_ports, probe_device
 from zoom_rhythm.flash import (
     build_flash_plan,
     pack_for_flash,
+    resolve_pedal,
     run_updater,
     write_plan,
 )
@@ -37,7 +36,8 @@ from zoom_rhythm.midi_bridge import (
     DEFAULT_CHUNK,
     run_bridge_forever,
 )
-from zoom_rhythm.pack import default_stock_exe, pack_updater
+from zoom_rhythm.pack import AmbiguousUpdaterError, default_stock_exe, pack_updater
+from zoom_rhythm.pedals import FOUR_PEDAL_MODELS, pedal_by_id
 from zoom_rhythm.custom import (
     RECOMMENDED_REPLACE,
     assess_replace_target,
@@ -203,6 +203,16 @@ def cmd_play(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_pedal_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--pedal",
+        choices=[m.id for m in FOUR_PEDAL_MODELS],
+        default=None,
+        help="Pedal model to target. Required when updaters or connected "
+        "devices for more than one model are present.",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="zoom-rhythm",
@@ -306,6 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Stock Updater.exe (default: fw/extracted/.../Updater.exe)",
     )
+    _add_pedal_arg(pk)
     pk.add_argument(
         "-o",
         "--output",
@@ -359,6 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Stock Updater.exe",
     )
+    _add_pedal_arg(fl)
     fl.add_argument(
         "--packed-exe",
         type=Path,
@@ -405,6 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reflash virgin stock updater via Wine (Zoom's recovery path)",
     )
     rc.add_argument("--stock-exe", type=Path, default=None)
+    _add_pedal_arg(rc)
     rc.add_argument(
         "--dry-run",
         action="store_true",
@@ -442,6 +455,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_BYTES_PER_SEC,
     )
     wb.add_argument("--port-name", default=BRIDGE_PORT_NAME)
+    _add_pedal_arg(wb)
     wb.set_defaults(func=cmd_wine_bridge)
 
     cr = sub.add_parser(
@@ -651,7 +665,7 @@ def build_parser() -> argparse.ArgumentParser:
     seq = sub.add_parser("sequencer", help="Step-sequencer pattern tools")
     seq_sub = seq.add_subparsers(dest="sequencer_cmd", required=True)
     se = seq_sub.add_parser("export", help="Export grid JSON or rhythm JSON")
-    se.add_argument("--grid", type=Path, help="Step grid JSON from Creator tab")
+    se.add_argument("--grid", type=Path, help="Step grid JSON from the beat editor")
     se.add_argument("--name", type=str, default="Custom1")
     se.add_argument("--time-num", type=int, default=4)
     se.add_argument("--time-den", type=int, default=4)
@@ -960,11 +974,26 @@ def cmd_check_boot(args: argparse.Namespace) -> int:
 
 def cmd_pack(args: argparse.Namespace) -> int:
     print_hazard_banner()
-    stock = args.stock_exe or default_stock_exe()
-    pf = preflight_flash(rhythm_blob=args.rhythm, stock_exe=stock, require_wine=False)
+    try:
+        stock = args.stock_exe or default_stock_exe(pedal_id=args.pedal)
+    except (AmbiguousUpdaterError, FileNotFoundError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    pf = preflight_flash(
+        rhythm_blob=args.rhythm,
+        stock_exe=stock,
+        require_wine=False,
+        pedal_id=args.pedal,
+    )
     if not pf.checks.get("stock_exe_exists") or not pf.checks.get("rhythm_blob_exists"):
         print(json.dumps(pf.to_dict(), indent=2))
         return 1
+    match = pf.checks.get("model_match") or {}
+    if match.get("status") in ("mismatch", "family-mismatch"):
+        # Not fatal here (the target pedal may simply not be plugged in), but
+        # flashing this EXE to the connected pedal would be.
+        print(f"WARNING: {match['message']}", file=sys.stderr)
+    print(f"packing for: {pf.checks.get('updater_pedal') or 'unknown model'} ({stock})")
     replacements = {"129": args.rhythm}
     if args.samples is not None:
         replacements["136"] = args.samples
@@ -1025,15 +1054,21 @@ def cmd_flash(args: argparse.Namespace) -> int:
         rhythm_blob=args.rhythm,
         stock_exe=args.stock_exe,
         require_wine=not args.dry_run and flash_backend() == "wine",
+        pedal_id=args.pedal,
     )
-    plan = build_flash_plan(
-        action="flash",
-        rhythm_blob=args.rhythm,
-        stock_exe=args.stock_exe,
-        packed_exe=args.packed_exe,
-        dry_run=args.dry_run,
-        use_bridge=use_bridge,
-    )
+    try:
+        plan = build_flash_plan(
+            action="flash",
+            rhythm_blob=args.rhythm,
+            stock_exe=args.stock_exe,
+            packed_exe=args.packed_exe,
+            dry_run=args.dry_run,
+            use_bridge=use_bridge,
+            pedal_id=args.pedal,
+        )
+    except (AmbiguousUpdaterError, FileNotFoundError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     plan.warnings.extend(pf.warnings)
     plan.checks["preflight_ok"] = pf.ok
     write_plan(args.plan, plan)
@@ -1053,6 +1088,7 @@ def cmd_flash(args: argparse.Namespace) -> int:
             args.packed_exe,
             stock_exe=args.stock_exe,
             dry_run=False,
+            pedal_id=args.pedal,
         )
         print("pack:", json.dumps(pack_report, indent=2))
 
@@ -1065,20 +1101,26 @@ def cmd_flash(args: argparse.Namespace) -> int:
         use_bridge=use_bridge,
         bridge_chunk=args.bridge_chunk,
         bridge_bytes_per_sec=args.bridge_bytes_per_sec,
+        pedal=resolve_pedal(Path(plan.stock_exe), args.pedal),
     )
 
 
 def cmd_recover(args: argparse.Namespace) -> int:
     print_hazard_banner()
     use_bridge = not args.no_bridge and needs_wine_bridge()
-    pf = preflight_flash(rhythm_blob=None, stock_exe=args.stock_exe)
-    plan = build_flash_plan(
-        action="recover",
-        rhythm_blob=None,
-        stock_exe=args.stock_exe,
-        dry_run=args.dry_run,
-        use_bridge=use_bridge,
-    )
+    pf = preflight_flash(rhythm_blob=None, stock_exe=args.stock_exe, pedal_id=args.pedal)
+    try:
+        plan = build_flash_plan(
+            action="recover",
+            rhythm_blob=None,
+            stock_exe=args.stock_exe,
+            dry_run=args.dry_run,
+            use_bridge=use_bridge,
+            pedal_id=args.pedal,
+        )
+    except (AmbiguousUpdaterError, FileNotFoundError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     plan.warnings.extend(pf.warnings)
     write_plan(args.plan, plan)
     print(json.dumps({"preflight": pf.to_dict(), "plan": plan.to_dict()}, indent=2))
@@ -1095,6 +1137,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
         use_bridge=use_bridge,
         bridge_chunk=args.bridge_chunk,
         bridge_bytes_per_sec=args.bridge_bytes_per_sec,
+        pedal=resolve_pedal(stock, args.pedal),
     )
 
 
@@ -1107,6 +1150,7 @@ def cmd_wine_bridge(args: argparse.Namespace) -> int:
         chunk=args.chunk,
         bytes_per_sec=args.bytes_per_sec,
         port_name=args.port_name,
+        pedal=pedal_by_id(args.pedal) if args.pedal else None,
     )
 
 

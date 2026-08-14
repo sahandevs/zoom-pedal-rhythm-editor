@@ -18,6 +18,18 @@ BASS_FOUR_SUPPORT = (
 
 SUPPORTED_PEDALS = "Zoom G1 / G1X / B1 / B1X Four (v2.00 Windows updater)"
 
+# MIDI / ALSA names Zoom pedals report (normal mode + FIRMWARE UPDATE series).
+# Longer / more specific names come first so matching prefers exact models.
+ZOOM_MIDI_NAME_HINTS: tuple[str, ...] = (
+    "ZOOM G1X FOUR",
+    "ZOOM G1 FOUR",
+    "ZOOM B1X FOUR",
+    "ZOOM B1 FOUR",
+    "ZOOM G Series",
+    "ZOOM B Series",
+    "ZOOM",
+)
+
 
 @dataclass(frozen=True)
 class FourPedalModel:
@@ -27,6 +39,11 @@ class FourPedalModel:
     download_url: str
     support_url: str
     exe_markers: tuple[bytes, ...]
+
+    @property
+    def family(self) -> str:
+        """``guitar`` (G1/G1X) or ``bass`` (B1/B1X)."""
+        return "bass" if self.id.startswith("b") else "guitar"
 
 
 # Order matters for detection: match longer / more specific names first.
@@ -87,23 +104,61 @@ def validate_four_firmware(b129: bytes, b136: bytes, b139: bytes) -> None:
         raise ValueError("BIN/139 missing or too small — use your pedal's stock updater")
 
 
+def _normalize(text: str) -> str:
+    """Upper-case ``text`` with every run of non-alphanumerics collapsed to ``_``.
+
+    Zoom ships the same model name spelled several ways ("B1X FOUR",
+    "B1X_FOUR", "B1X-FOUR"), so all separators must compare equal.
+    """
+    out: list[str] = []
+    for ch in text.upper():
+        if ch.isalnum():
+            out.append(ch)
+        elif not out or out[-1] != "_":
+            out.append("_")
+    return "".join(out)
+
+
+def detect_pedal_from_name(name: str) -> FourPedalModel | None:
+    """Model whose name appears in ``name`` (path segment, MIDI port, …)."""
+    tokens = _normalize(name)
+    for model in FOUR_PEDAL_MODELS:
+        if _normalize(model.name) in tokens:
+            return model
+    return None
+
+
+def detect_pedal_from_port_name(port_name: str) -> FourPedalModel | None:
+    """Model behind an ALSA/MIDI port name such as ``ZOOM B1X FOUR MIDI 1``."""
+    tokens = _normalize(port_name)
+    for model in FOUR_PEDAL_MODELS:
+        if _normalize(model.midi_prefix) in tokens:
+            return model
+    return None
+
+
+# In FIRMWARE UPDATE mode pedals enumerate under a generic series name instead
+# of their model, which still distinguishes guitar from bass.
+GENERIC_SERIES = (("ZOOM G SERIES", "guitar"), ("ZOOM B SERIES", "bass"))
+
+
+def detect_family_from_port_name(port_name: str) -> str | None:
+    """``guitar``/``bass`` for a MIDI port name, or ``None`` if unknown."""
+    model = detect_pedal_from_port_name(port_name)
+    if model is not None:
+        return model.family
+    tokens = _normalize(port_name)
+    for prefix, family in GENERIC_SERIES:
+        if _normalize(prefix) in tokens:
+            return family
+    return None
+
+
 def detect_pedal_model(path: Path, *, pe_blob: bytes | None = None) -> FourPedalModel | None:
     """Best-effort model ID from updater path and/or PE contents."""
-    tokens = " ".join(
-        [
-            path.name,
-            path.stem,
-            path.parent.name,
-            *path.parts[-3:],
-        ]
-    ).upper()
-    for model in FOUR_PEDAL_MODELS:
-        token = model.id.replace("-", "_").upper()
-        if token in tokens:
-            return model
-        short = model.name.upper().replace(" ", "_")
-        if short in tokens:
-            return model
+    model = detect_pedal_from_name(" ".join([path.name, path.parent.name, *path.parts[-3:]]))
+    if model is not None:
+        return model
 
     blob = pe_blob
     if blob is None and path.is_file():

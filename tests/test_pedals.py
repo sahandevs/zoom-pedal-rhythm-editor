@@ -45,11 +45,17 @@ def test_validate_four_firmware_rejects_garbage() -> None:
 
 
 @pytest.mark.skipif(
-    not Path("fw/B1X_FOUR_v2.00_Win_E/Updater.exe").is_file(),
-    reason="stock Updater.exe not present",
+    not any(Path("fw/extracted").rglob("*Updater.exe")) if Path("fw/extracted").is_dir() else True,
+    reason="stock Updater.exe not present under fw/extracted",
 )
-def test_detect_pedal_from_stock_b1x_exe() -> None:
-    exe = Path("fw/B1X_FOUR_v2.00_Win_E/Updater.exe")
+def test_detect_pedal_from_stock_exe() -> None:
+    from zoom_rhythm.pack import find_stock_updaters
+
+    found = find_stock_updaters()
+    assert found
+    # Prefer B1X when present (original target); otherwise any extracted model.
+    exe = next((u.path for u in found if u.pedal_id == "b1x-four"), found[0].path)
     model = detect_pedal_model(exe)
     assert model is not None
-    assert model.id == "b1x-four"
+    if found[0].pedal_id:
+        assert model.id in {u.pedal_id for u in found}

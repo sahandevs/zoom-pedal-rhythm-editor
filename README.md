@@ -7,13 +7,14 @@ Built with [uv](https://github.com/astral-sh/uv). Ship as a single executable wi
 ## Quick start
 
 ```bash
-cd zoom
+cd zoom-pedal-rhythm-editor
 uv sync
 
-# 1) Download official Windows firmware zip
+# 1) Download official Windows firmware zip (default: B1X Four)
 ./scripts/fetch_fw.sh
+# or: ./scripts/fetch_fw.sh g1-four
 
-# 2) Extract BIN/129 from the updater PE resources
+# 2) Extract BIN/129, 136, 139 from the updater
 ./scripts/extract_129.sh
 
 # 3) Dump pattern headers
@@ -100,9 +101,11 @@ dist/zoom-rhythm --help
 
 Firmware blobs (`fw/bin/129`, stock updater) are **not** bundled — place them next to the exe or set `ZOOM_RHYTHM_FW`.
 
-## Creator (drum machine)
+## Beat editor (drum machine)
 
-GUI **Creator** tab: click cells to place hits (blue = normal, gold = accent). Set time signature, bars, and steps per beat (16ths = 4). Preview uses firmware samples from BIN/136. **Add to project** exports JSON and registers the pattern.
+In the GUI **Replace** dialog, use the built-in beat grid: click cells to place
+hits (blue = normal, gold = accent). Set time signature, bars, and steps per
+beat (16ths = 4). Preview uses firmware samples from BIN/136.
 
 CLI export:
 
@@ -138,14 +141,19 @@ zoom-rhythm extract-samples [136] [-o out/samples]
 zoom-rhythm play PATTERN [--bpm 100] [--wav out.wav] [--no-play]
 zoom-rhythm patch-metro7 [129] [-o out/129.metro7] [--header-only]
 zoom-rhythm synth-metro  [--beats 7] [--bars 1|2]
-zoom-rhythm pack --rhythm out/129.metro7 [-o out/updater_metro7.exe] [--dry-run]
+zoom-rhythm pack --rhythm out/129.metro7 [-o out/updater_metro7.exe]
+             [--pedal ID] [--boot out/139.custom] [--dry-run]
 zoom-rhythm ports
 zoom-rhythm info [--midiskip N]
-zoom-rhythm flash --rhythm out/129.metro7 [--dry-run] [--no-bridge]
-zoom-rhythm recover [--dry-run] [--no-bridge]
-zoom-rhythm wine-bridge [--bytes-per-sec 8000]
+zoom-rhythm flash --rhythm out/129.metro7 [--pedal ID] [--dry-run] [--no-bridge]
+zoom-rhythm recover [--pedal ID] [--dry-run] [--no-bridge]
+zoom-rhythm wine-bridge [--pedal ID] [--bytes-per-sec 8000]
+zoom-rhythm patch-boot [--label TEXT] [-o out/139.custom]
+zoom-rhythm check-boot [139]
 zoom-rhythm import-gp --gp FILE [--bar 7] [-o out/bar.json]
 zoom-rhythm create-rhythm --gp FILE [--bar 7] [--name Balatro7] [--replace HipHop]
+zoom-rhythm samples list|preview|validate|replace …
+zoom-rhythm sequencer export [--grid FILE] [--rhythm]
 zoom-rhythm safe-targets
 zoom-rhythm hazards
 ```

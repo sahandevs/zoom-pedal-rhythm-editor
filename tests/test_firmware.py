@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 
 from zoom_rhythm.firmware import extract_bins_from_exe, load_firmware
+from zoom_rhythm.pack import find_stock_updaters
 
-_STOCK_EXE = Path("fw/B1X_FOUR_v2.00_Win_E/Updater.exe")
+_found = find_stock_updaters()
+_STOCK_EXE = _found[0].path if _found else Path("fw/extracted/missing/Updater.exe")
 
 
 @pytest.mark.skipif(not _STOCK_EXE.is_file(), reason="stock Updater.exe not present")
